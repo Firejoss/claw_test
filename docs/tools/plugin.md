@@ -110,14 +110,14 @@ conversation, and it runs after core approval handling finishes.
 Capabilities are the public plugin model. Every native OpenClaw plugin
 registers against one or more capability types:
 
-| Capability | Registration method | Example plugins |
-|---|---|---|
-| Text inference | `api.registerProvider(...)` | `openai`, `anthropic` |
-| Speech | `api.registerSpeechProvider(...)` | `elevenlabs`, `microsoft` |
-| Media understanding | `api.registerMediaUnderstandingProvider(...)` | `openai`, `google` |
-| Image generation | `api.registerImageGenerationProvider(...)` | `openai`, `google` |
-| Web search | `api.registerWebSearchProvider(...)` | `google` |
-| Channel / messaging | `api.registerChannel(...)` | `msteams`, `matrix` |
+| Capability          | Registration method                           | Example plugins           |
+| ------------------- | --------------------------------------------- | ------------------------- |
+| Text inference      | `api.registerProvider(...)`                   | `openai`, `anthropic`     |
+| Speech              | `api.registerSpeechProvider(...)`             | `elevenlabs`, `microsoft` |
+| Media understanding | `api.registerMediaUnderstandingProvider(...)` | `openai`, `google`        |
+| Image generation    | `api.registerImageGenerationProvider(...)`    | `openai`, `google`        |
+| Web search          | `api.registerWebSearchProvider(...)`          | `google`                  |
+| Channel / messaging | `api.registerChannel(...)`                    | `msteams`, `matrix`       |
 
 A plugin that registers zero capabilities but provides hooks, tools, or
 services is a **legacy hook-only** plugin. That shape is still fully supported.
@@ -1749,6 +1749,36 @@ export default function (api) {
   }));
 }
 ```
+
+If your engine does **not** own the compaction algorithm, keep `compact()`
+implemented and delegate it explicitly:
+
+```ts
+import { delegateCompactionToRuntime } from "openclaw/plugin-sdk";
+
+export default function (api) {
+  api.registerContextEngine("my-memory-engine", () => ({
+    info: {
+      id: "my-memory-engine",
+      name: "My Memory Engine",
+      ownsCompaction: false,
+    },
+    async ingest() {
+      return { ingested: true };
+    },
+    async assemble({ messages }) {
+      return { messages, estimatedTokens: 0 };
+    },
+    async compact(params) {
+      return await delegateCompactionToRuntime(params);
+    },
+  }));
+}
+```
+
+`ownsCompaction: false` does not automatically fall back to legacy compaction.
+If your engine is active, its `compact()` method still handles `/compact` and
+overflow recovery.
 
 Then enable it in config:
 
