@@ -610,3 +610,147 @@ describe("createConfiguredOllamaStreamFn", () => {
     );
   });
 });
+
+// ── manusilized: extractMarkdownToolCalls tests ──────────────────────────────
+import { extractMarkdownToolCalls } from "./ollama-stream.js";
+
+describe("extractMarkdownToolCalls (manusilized fault-tolerant adapter)", () => {
+  it("extracts a single tool call from a json fenced code block", () => {
+    const content = `Sure, let me run that for you.\n\`\`\`json\n{"name": "bash", "arguments": {"command": "ls -la"}}\n\`\`\``;
+    const result = extractMarkdownToolCalls(content);
+    expect(result).toHaveLength(1);
+    expect(result[0]?.toolCall.function.name).toBe("bash");
+    expect(result[0]?.toolCall.function.arguments).toEqual({ command: "ls -la" });
+  });
+
+  it("extracts a tool call using 'parameters' key as fallback for 'arguments'", () => {
+    const content = '```json\n{"name": "read_file", "parameters": {"path": "/etc/hosts"}}\n```';
+    const result = extractMarkdownToolCalls(content);
+    expect(result).toHaveLength(1);
+    expect(result[0]?.toolCall.function.name).toBe("read_file");
+    expect(result[0]?.toolCall.function.arguments).toEqual({ path: "/etc/hosts" });
+  });
+
+  it("extracts multiple tool calls from a single content string", () => {
+    const content = [
+      "Step 1:",
+      "```json",
+      '{"name": "bash", "arguments": {"command": "pwd"}}',
+      "```",
+      "Step 2:",
+      "```json",
+      '{"name": "read_file", "arguments": {"path": "README.md"}}',
+      "```",
+    ].join("\n");
+    const result = extractMarkdownToolCalls(content);
+    expect(result).toHaveLength(2);
+    expect(result[0]?.toolCall.function.name).toBe("bash");
+    expect(result[1]?.toolCall.function.name).toBe("read_file");
+  });
+
+  it("extracts a tool call from an unlabelled fenced code block", () => {
+    const content = '```\n{"name": "web_search", "arguments": {"query": "openclaw"}}\n```';
+    const result = extractMarkdownToolCalls(content);
+    expect(result).toHaveLength(1);
+    expect(result[0]?.toolCall.function.name).toBe("web_search");
+  });
+
+  it("returns empty array when content has no tool calls", () => {
+    const content = "Here is a summary of the results: everything looks good.";
+    expect(extractMarkdownToolCalls(content)).toEqual([]);
+  });
+
+  it("returns empty array for malformed JSON in code block", () => {
+    const content = '```json\n{"name": "bash", broken json\n```';
+    expect(extractMarkdownToolCalls(content)).toEqual([]);
+  });
+
+  it("returns empty array when JSON block has no 'name' field", () => {
+    const content = '```json\n{"tool": "bash", "arguments": {}}\n```';
+    expect(extractMarkdownToolCalls(content)).toEqual([]);
+  });
+
+  it("filters out tool calls whose name is not in the allowedToolNames set", () => {
+    const content = ["```json", '{"name": "bash", "arguments": {"command": "ls"}}', "```"].join(
+      "\n",
+    );
+    // 'bash' is not in the allowed set
+    const allowed = new Set(["read_file", "web_search"]);
+    expect(extractMarkdownToolCalls(content, allowed)).toEqual([]);
+  });
+
+  it("accepts tool calls whose name is in the allowedToolNames set", () => {
+    const content = ["```json", '{"name": "bash", "arguments": {"command": "ls"}}', "```"].join(
+      "\n",
+    );
+    const allowed = new Set(["bash", "read_file"]);
+    const result = extractMarkdownToolCalls(content, allowed);
+    expect(result).toHaveLength(1);
+    expect(result[0]?.toolCall.function.name).toBe("bash");
+  });
+
+  it("skips non-tool JSON objects even when tools are configured (name not in allowed set)", () => {
+    // A model outputs a data object that happens to have a 'name' field
+    const content = '```json\n{"name": "Alice", "age": 30}\n```';
+    const allowed = new Set(["bash", "read_file"]);
+    expect(extractMarkdownToolCalls(content, allowed)).toEqual([]);
+  });
+
+  it("extracts tool calls containing single backticks in argument values", () => {
+    // Shell commands often use backtick subshell syntax
+    const content = [
+      "```json",
+      '{"name": "bash", "arguments": {"command": "echo `date`"}}',
+      "```",
+    ].join("\n");
+    const result = extractMarkdownToolCalls(content);
+    expect(result).toHaveLength(1);
+    expect(result[0]?.toolCall.function.name).toBe("bash");
+    expect(result[0]?.toolCall.function.arguments).toEqual({ command: "echo `date`" });
+  });
+
+  it("does not match across two separate fenced code blocks", () => {
+    // An explanatory block followed by a real tool-call block must not be merged
+    const content = [
+      "Here is an example:",
+      "```json",
+      '{"name": "example", "note": "this is not a tool call"}',
+      "```",
+      "Now the actual call:",
+      "```json",
+      '{"name": "bash", "arguments": {"command": "ls"}}',
+      "```",
+    ].join("\n");
+    const result = extractMarkdownToolCalls(content);
+    // Both blocks should be extracted independently, not merged
+    expect(result).toHaveLength(2);
+    expect(result[0]?.toolCall.function.name).toBe("example");
+    expect(result[1]?.toolCall.function.name).toBe("bash");
+  });
+
+  it("preserves informational JSON blocks that are not tool calls when stripping (P2 fix)", () => {
+    // A response with one valid tool call AND one informational JSON block.
+    // Only the tool-call block should be stripped; the informational block
+    // must survive in the visible assistant text.
+    const toolBlock = '```json\n{"name": "bash", "arguments": {"command": "ls"}}\n```';
+    const infoBlock = '```json\n{"name": "Alice", "age": 30}\n```';
+    const content = `Here is the call:\n${toolBlock}\nAnd some data:\n${infoBlock}`;
+    const allowed = new Set(["bash"]);
+    const extracted = extractMarkdownToolCalls(content, allowed);
+    // Only the bash call is extracted
+    expect(extracted).toHaveLength(1);
+    expect(extracted[0]?.toolCall.function.name).toBe("bash");
+    // rawBlock should be the tool-call fence, not the info fence
+    expect(extracted[0]?.rawBlock).toContain('"bash"');
+    expect(extracted[0]?.rawBlock).not.toContain('"Alice"');
+    // Simulate the caller stripping only extracted blocks
+    let cleaned = content;
+    for (const { rawBlock } of extracted) {
+      cleaned = cleaned.replace(rawBlock, "");
+    }
+    cleaned = cleaned.trim();
+    // The informational block must still be present
+    expect(cleaned).toContain('"Alice"');
+    expect(cleaned).not.toContain('"bash"');
+  });
+});
