@@ -109,6 +109,10 @@ export type ChatProps = {
   onSplitRatioChange?: (ratio: number) => void;
   onChatScroll?: (event: Event) => void;
   basePath?: string;
+  // Pagination
+  historyCursor?: string | null;
+  historyHasMore?: boolean;
+  onLoadMoreHistory?: () => void;
 };
 
 const COMPACTION_TOAST_DURATION_MS = 5000;
@@ -893,6 +897,21 @@ export function renderChat(props: ChatProps) {
             `
           : nothing
       }
+      ${
+        props.historyHasMore && !props.loading
+          ? html`
+              <div class="chat-load-more">
+                <button
+                  class="chat-load-more__btn"
+                  @click=${props.onLoadMoreHistory}
+                  ?disabled=${props.loading}
+                >
+                  Load earlier messages
+                </button>
+              </div>
+            `
+          : nothing
+      }
       ${isEmpty && !vs.searchOpen ? renderWelcomeState(props) : nothing}
       ${
         isEmpty && vs.searchOpen
@@ -1328,7 +1347,7 @@ export function renderChat(props: ChatProps) {
   `;
 }
 
-const CHAT_HISTORY_RENDER_LIMIT = 200;
+const CHAT_HISTORY_RENDER_LIMIT = 2000;
 
 function groupMessages(items: ChatItem[]): Array<ChatItem | MessageGroup> {
   const result: Array<ChatItem | MessageGroup> = [];
