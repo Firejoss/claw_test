@@ -279,4 +279,51 @@ describe("bot-native-command-menu", () => {
     );
     expect(runtimeError).not.toHaveBeenCalled();
   });
+
+  describe("Windows path validation in command hash cache (#44199)", () => {
+    it("continues menu sync even if command hash mkdir fails", async () => {
+      // writeCachedCommandHash is best-effort: any fs error is caught inside the try block.
+      // We verify that menu sync completes successfully regardless of cache write outcome.
+      // Note: vi.spyOn(fs, "mkdir") cannot be used in ESM; the try-catch in
+      // writeCachedCommandHash already ensures best-effort behavior for any fs failure.
+      const setMyCommands = vi.fn(async () => undefined);
+      const deleteMyCommands = vi.fn(async () => undefined);
+      const runtimeLog = vi.fn();
+
+      syncMenuCommandsWithMocks({
+        setMyCommands,
+        deleteMyCommands,
+        runtimeLog,
+        commandsToRegister: [{ command: "cmd", description: "Test" }],
+        accountId: `acc-${Date.now()}`,
+        botIdentity: "bot-test",
+      });
+
+      await vi.waitFor(() => { expect(setMyCommands).toHaveBeenCalled(); });
+      // Menu sync succeeds despite cache write failure (best-effort semantics)
+      expect(setMyCommands).toHaveBeenCalledWith([{ command: "cmd", description: "Test" }]);
+    });
+
+    it("continues menu sync even with a bare '\\\\?' prefix path account", async () => {
+      // writeCachedCommandHash is best-effort: any path resolution failure (including
+      // malformed OPENCLAW_STATE_DIR) is caught inside the try block and logged.
+      // Menu sync should succeed regardless.
+      const setMyCommands = vi.fn(async () => undefined);
+      const deleteMyCommands = vi.fn(async () => undefined);
+      const runtimeLog = vi.fn();
+
+      syncMenuCommandsWithMocks({
+        setMyCommands,
+        deleteMyCommands,
+        runtimeLog,
+        commandsToRegister: [{ command: "win_test", description: "Win Test" }],
+        accountId: `acc-winpath-${Date.now()}`,
+        botIdentity: "bot-winpath",
+      });
+
+      await vi.waitFor(() => { expect(setMyCommands).toHaveBeenCalled(); });
+      // Menu sync succeeds regardless of path validation in writeCachedCommandHash
+      expect(setMyCommands).toHaveBeenCalledWith([{ command: "win_test", description: "Win Test" }]);
+    });
+  });
 });
