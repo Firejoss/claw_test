@@ -401,16 +401,25 @@ function makeMarkdownToolCallRe(): RegExp {
   return /```(?:json)?\s*\n?\s*(\{(?:(?!```)[\s\S])*?"name"\s*:\s*"[^"]+"(?:(?!```)[\s\S])*?\})\s*\n?```/g;
 }
 
+// Return type that pairs each extracted tool call with its raw fenced-block
+// string so callers can surgically remove only the blocks that were actually
+// promoted to tool calls, leaving informational JSON blocks untouched.
+export interface ExtractedMarkdownToolCall {
+  toolCall: OllamaToolCall;
+  /** The full fenced-block string (e.g. "```json\n{...}\n```") */
+  rawBlock: string;
+}
+
 export function extractMarkdownToolCalls(
   content: string,
   allowedToolNames?: Set<string>,
-): OllamaToolCall[] {
-  const results: OllamaToolCall[] = [];
+): ExtractedMarkdownToolCall[] {
+  const results: ExtractedMarkdownToolCall[] = [];
   const re = makeMarkdownToolCallRe();
   let match: RegExpExecArray | null;
   while ((match = re.exec(content)) !== null) {
-    // match[1] is the captured JSON object (inside the fence), extracted
-    // directly by the capturing group — no need for post-hoc string replacement.
+    // match[0] is the full fenced block; match[1] is the captured JSON object.
+    const rawBlock = match[0] ?? "";
     const raw = (match[1] ?? "").trim();
     try {
       const parsed = parseJsonPreservingUnsafeIntegers(raw) as Record<string, unknown>;
@@ -432,7 +441,7 @@ export function extractMarkdownToolCalls(
           : parsed.parameters != null && typeof parsed.parameters === "object"
             ? (parsed.parameters as Record<string, unknown>)
             : {};
-      results.push({ function: { name, arguments: args } });
+      results.push({ toolCall: { function: { name, arguments: args } }, rawBlock });
     } catch {
       log.warn(`[manusilized] Failed to parse Markdown tool call: ${raw.slice(0, 120)}`);
     }
@@ -646,16 +655,22 @@ export function createOllamaStreamFn(
         // misidentified as a tool call, corrupting the conversation.
         if (accumulatedToolCalls.length === 0 && accumulatedContent && ollamaTools.length > 0) {
           const allowedNames = new Set(ollamaTools.map((t) => t.function.name));
-          const markdownCalls = extractMarkdownToolCalls(accumulatedContent, allowedNames);
-          if (markdownCalls.length > 0) {
+          const extracted = extractMarkdownToolCalls(accumulatedContent, allowedNames);
+          if (extracted.length > 0) {
             log.debug(
-              `[manusilized] Extracted ${markdownCalls.length} tool call(s) from Markdown fallback`,
+              `[manusilized] Extracted ${extracted.length} tool call(s) from Markdown fallback`,
             );
-            accumulatedToolCalls.push(...markdownCalls);
-            // Strip the tool-call JSON blocks from the visible content so the
-            // user doesn't see raw JSON in the chat bubble.
-            const cleanedContent = accumulatedContent.replace(makeMarkdownToolCallRe(), "").trim();
-            finalResponse.message.content = cleanedContent;
+            accumulatedToolCalls.push(...extracted.map((e) => e.toolCall));
+            // Strip only the fenced blocks that were actually promoted to tool
+            // calls.  Using the per-block rawBlock strings instead of a fresh
+            // global regex ensures that informational JSON blocks whose `name`
+            // did not match any configured tool are preserved in the visible
+            // assistant text (P2 fix: chatgpt-codex-connector).
+            let cleanedContent = accumulatedContent;
+            for (const { rawBlock } of extracted) {
+              cleanedContent = cleanedContent.replace(rawBlock, "");
+            }
+            finalResponse.message.content = cleanedContent.trim();
           }
         }
 
